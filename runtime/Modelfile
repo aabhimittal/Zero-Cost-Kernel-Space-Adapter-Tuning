@@ -1,0 +1,18 @@
+# Ollama Modelfile for the Zero-Cost tuned model.
+#
+# FROM points at the base GGUF (download via scripts/download_model.sh).
+# ADAPTER attaches the GGUF LoRA produced by convert/convert_adapter.sh.
+#
+# Build & run:
+#   cd runtime && ollama create zct-qwen -f Modelfile && ollama run zct-qwen
+#
+# Paths are relative to this Modelfile's directory.
+
+FROM ./qwen2.5-1.5b-instruct-q4_k_m.gguf
+ADAPTER ./adapter.gguf
+
+PARAMETER temperature 0.7
+PARAMETER top_p 0.9
+PARAMETER num_ctx 2048
+
+SYSTEM """You are a concise assistant fine-tuned with Zero-Cost Kernel-Space Adapter Tuning. Answer clearly and briefly."""
