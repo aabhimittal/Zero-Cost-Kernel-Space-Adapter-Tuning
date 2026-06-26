@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Project caches and build artifacts
+.cache/
+tuning/out/
+runtime/*.gguf
+runtime/Modelfile.demo
+*.ko
+*.o
+*.mod
+*.mod.c
+*.cmd
+*.symvers
+*.order
+Module.symvers
+modules.order
+userspace/test_device
+
+# Models / large downloads
+*.safetensors
+!tuning/out/lora-adapter/adapter_model.safetensors
+
+# Misc
+*.log
+.DS_Store

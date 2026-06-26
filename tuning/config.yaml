@@ -1,0 +1,45 @@
+# Configuration for CPU LoRA fine-tuning (tuning/train_lora.py).
+#
+# Defaults target Qwen2.5-1.5B-Instruct, which fits comfortably in 15 GiB RAM in
+# fp32 for a short LoRA run. Override any field via CLI flags (see --help).
+
+model:
+  # Hugging Face model id. The smaller 0.5B is a good smoke-test fallback.
+  name: "Qwen/Qwen2.5-1.5B-Instruct"
+  fallback_name: "Qwen/Qwen2.5-0.5B-Instruct"
+  # CPU training: fp32 is the most reliable. bf16 works on AVX512-BF16 CPUs.
+  dtype: "float32"
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  # Attention + MLP projections covered by Qwen2.5's naming.
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+
+train:
+  data_path: "data/instructions.jsonl"
+  output_dir: "out/lora-adapter"
+  max_seq_len: 512
+  # "Zero-cost" memory strategy: batch size 1 + gradient accumulation.
+  per_device_batch_size: 1
+  gradient_accumulation_steps: 8
+  learning_rate: 2.0e-4
+  num_train_epochs: 3
+  # For a quick proof-of-pipeline run, cap total optimiser steps (0 = no cap).
+  max_steps: 0
+  logging_steps: 1
+  seed: 42
+
+# Demonstrate the kernel/userspace zero-copy buffer by staging the trained LoRA
+# delta weights through it after training (see --use-zct-shm).
+zct:
+  use_shm: false
+  buffer_mib: 16
