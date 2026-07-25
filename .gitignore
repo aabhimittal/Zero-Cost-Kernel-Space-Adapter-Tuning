@@ -20,6 +20,13 @@ runtime/Modelfile.demo
 Module.symvers
 modules.order
 userspace/test_device
+userspace/bench_tlb
+userspace/libzct_ops.so
+*.so
+*.mod.o
+.tmp_versions/
+kernel/.*.cmd
+kernel/*.ko
 
 # Models / large downloads
 *.safetensors
