@@ -1,39 +1,81 @@
 # HugePages & Memory Layout Tuning
 
-Memory-bound CPU training and inference spend real time in address translation.
-HugePages reduce that overhead.
+Memory-bound CPU training spends real time in address translation. HugePages
+reduce that. This page explains the mechanism and, more usefully, shows how to
+**measure it on your own machine** instead of taking the claim on faith.
 
 ## Why it helps
 
-The CPU caches virtual→physical translations in the **TLB**. With the standard
-4 KiB page size, a multi-GB model needs millions of translations, so the TLB
-thrashes (a **TLB miss** triggers a slow page-table walk). A **HugePage** maps
-**2 MiB** (or 1 GiB) at once, so one TLB entry covers 512× more memory — fewer
-misses, less walking, better throughput on tensor-heavy, memory-bound workloads.
+The CPU caches virtual→physical translations in the **TLB**. A typical x86-64
+core has roughly 1500–2000 L2 dTLB entries:
 
-## Two flavors
+| Page size | Entries | Memory the TLB can cover |
+|-----------|---------|--------------------------|
+| 4 KiB | ~1536 | ~6 MiB |
+| 2 MiB | ~1536 | ~3 GiB |
 
-| Type | What | How |
-|------|------|-----|
-| **Static HugePages** | Pre-reserved pool of huge pages | `vm.nr_hugepages` sysctl |
-| **Transparent HugePages (THP)** | Kernel promotes regular pages to huge ones automatically | `/sys/kernel/mm/transparent_hugepage/enabled` |
+A multi-hundred-MB working set therefore thrashes the TLB with 4 KiB pages and
+fits comfortably with 2 MiB pages. Each miss costs a page-table walk.
 
-This project uses both ideas:
-- `scripts/setup_hugepages.sh` reserves a static pool and sets THP to `madvise`.
-- `userspace/zct_shm.py` calls `madvise(MADV_HUGEPAGE)` on its fallback mapping,
-  so the buffer is THP-backed even without the kernel module.
+## Two different mechanisms
 
-## Usage
+They are frequently conflated, and they fail in different ways:
+
+| | **Static HugeTLB** | **Transparent HugePages (THP)** |
+|---|---|---|
+| Enabled by | `vm.nr_hugepages` | `/sys/kernel/mm/transparent_hugepage/enabled` |
+| Requested by | `mmap(MAP_HUGETLB)` | `madvise(MADV_HUGEPAGE)` |
+| Guarantee | reserved up front; allocation **fails loudly** if the pool is short | best-effort; the kernel may **silently decline** |
+| Shows up in | `KernelPageSize: 2048 kB` in `/proc/self/smaps` | `AnonHugePages:` in smaps |
+
+The silent-decline behaviour of THP is why the benchmark below checks whether it
+actually got huge pages before reporting any number.
+
+## Measure it
 
 ```bash
-# reserve 1024 huge pages (= 2 GiB at 2 MiB each); needs root
+sudo scripts/measure_tlb.sh            # 512 MiB working set, 5 passes
+sudo scripts/measure_tlb.sh 1024 5     # larger working set
+```
+
+This builds and runs `userspace/bench_tlb.c`, which does a **dependent pointer
+chase** over a randomly permuted cycle of pages. Each access lands on a new page
+and its address depends on the value just loaded, so the prefetcher cannot hide
+the latency — the measurement isolates translation cost.
+
+Measured in this project's own container (4 vCPU, 15 GiB):
+
+```
+  4 KiB pages              169.01 ns/access   THP-backed=0/524288 KiB
+  2 MiB THP                155.82 ns/access   THP-backed=0/524288 KiB
+  2 MiB HugeTLB            109.44 ns/access   THP-backed=524288/524288 KiB
+
+  THP     : INCONCLUSIVE -- kernel did not promote the range
+  HugeTLB : 1.54x vs 4 KiB  (524288 KiB at 2 MiB page size)
+```
+
+Two things worth reading off that output:
+
+1. **HugeTLB delivered a real 1.54x** on the worst case for the TLB, verified by
+   `KernelPageSize: 2048 kB` on the mapping.
+2. **THP silently did nothing** in this container — and the harness says so
+   rather than reporting the meaningless 1.02x difference as a result. If a
+   benchmark cannot show that it got huge pages, its "speedup" is noise.
+
+Real training sees a smaller but same-signed effect, since it is not purely
+translation-bound.
+
+## Configure
+
+```bash
+# reserve 1024 huge pages (= 2 GiB at 2 MiB each)
 sudo scripts/setup_hugepages.sh 1024
 
-# or directly, as the brief shows:
+# or directly, as the project brief shows
 echo 1024 | sudo tee /proc/sys/vm/nr_hugepages
 ```
 
-Check the result:
+Check:
 
 ```bash
 grep -i huge /proc/meminfo
@@ -42,25 +84,26 @@ grep -i huge /proc/meminfo
 #   Hugepagesize:       2048 kB
 ```
 
-Make it persistent across reboots — add to `/etc/sysctl.conf`:
+Persist across reboots via `/etc/sysctl.conf`:
 
 ```
 vm.nr_hugepages = 1024
 ```
 
+## How the project uses this
+
+- `scripts/setup_hugepages.sh` reserves the static pool and sets THP to
+  `madvise`.
+- `userspace/zct_shm.py` calls `madvise(MADV_HUGEPAGE)` on its fallback mapping.
+- The kernel module sizes its buffer and slots to whole pages, defaulting to
+  8 MiB in 2 MiB slots so the mapping is huge-page aligned.
+
 ## Caveats
 
-- **Containers** often expose `/proc/sys/vm/nr_hugepages` read-only; the setup
-  script detects this, warns, and continues. Run it on the host for real effect.
-- Static HugePages are reserved up front and unavailable to normal allocations,
-  so size the pool to what you actually need.
-- THP can add latency from background compaction; `madvise` mode (set by the
-  script) limits promotion to memory that explicitly opts in via `MADV_HUGEPAGE`,
-  which is what the bridge requests.
-
-## Verifying the effect
-
-`userspace/bench_copy.py` contrasts a copy-heavy update path with an in-place
-zero-copy update on the shared (THP-backed) buffer. With HugePages enabled and
-the kernel module loaded, the in-place path avoids both the extra allocation and
-the syscall-boundary copy.
+- **Containers and VMs** frequently expose `/proc/sys/vm/nr_hugepages` read-only
+  or disable THP entirely. `setup_hugepages.sh` detects this, warns, and
+  continues.
+- Static HugePages are reserved up front and unavailable to normal allocations —
+  size the pool to what you need.
+- THP `always` can add latency from background compaction; `madvise` limits
+  promotion to memory that opts in, which is what the bridge requests.

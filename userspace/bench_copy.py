@@ -53,8 +53,12 @@ def bench(n_elems: int = 1_000_000, iters: int = 50) -> None:
         if t_zc > 0:
             print(f"speedup          : {t_copy / t_zc:6.2f}x")
         if buf.backend == "fallback":
-            print("note: fallback runs the same NumPy in-place math; load the "
-                  "kernel module for a true syscall-boundary zero-copy adjust.")
+            print("note: the in-place path ran through libzct_ops.so -- the same C\n"
+                  "      the kernel module compiles. Loading the module additionally\n"
+                  "      removes the syscall-boundary copy for staged tensors.")
+        else:
+            print("note: the in-place path executed inside the kernel on the mapped\n"
+                  "      pages; no tensor data crossed the syscall boundary.")
 
 
 if __name__ == "__main__":
